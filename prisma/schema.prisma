@@ -1,0 +1,203 @@
+// InternLoom Talent Matching Backend — Database Schema
+// Design notes:
+// - Skills are normalized (Skill table + join tables) so filtering is exact-match, not substring.
+// - Notifications/RefreshTokens use a generic (actorType, actorId) pattern instead of two nullable
+//   FKs, because a recipient/owner can be EITHER a Student or a Company — Prisma has no native
+//   polymorphic relation, and two nullable FKs get messy fast at query time.
+// - AuditLog is included now (unused by core, powers Bonus C) so retrofitting admin/audit later
+//   doesn't require a migration — satisfies the "must not make admin access impossible to add
+//   later" requirement from the problem statement.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ActorType {
+  STUDENT
+  COMPANY
+  ADMIN
+}
+
+enum ListingStatus {
+  DRAFT
+  ACTIVE
+  CLOSED
+}
+
+enum LocationType {
+  REMOTE
+  HYBRID
+  ON_SITE
+}
+
+enum SkillRequirement {
+  REQUIRED
+  PREFERRED
+}
+
+enum ApplicationStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  SHORTLISTED
+  REJECTED
+  OFFER_EXTENDED
+  WITHDRAWN
+}
+
+model Student {
+  id              String    @id @default(cuid())
+  email           String    @unique
+  passwordHash    String
+  emailVerified   Boolean   @default(false)
+  otpCode         String?
+  otpExpiresAt    DateTime?
+
+  name            String?
+  college         String?
+  branch          String?
+  graduationYear  Int?
+  cgpa            Float?
+  githubUrl       String?
+  linkedinUrl     String?
+  bio             String?
+  resumeUrl       String?
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  skills          StudentSkill[]
+  applications    Application[]
+
+  @@index([email])
+}
+
+model Company {
+  id              String    @id @default(cuid())
+  email           String    @unique
+  passwordHash    String
+  companyName     String
+  isPreApproved   Boolean   @default(false) // gates whether their listings can go Active
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  listings        Listing[]
+
+  @@index([email])
+}
+
+model Skill {
+  id              String    @id @default(cuid())
+  name            String    @unique // normalized, lowercase, e.g. "react.js"
+
+  students        StudentSkill[]
+  listingSkills   ListingSkill[]
+}
+
+model StudentSkill {
+  studentId       String
+  skillId         String
+
+  student         Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  skill           Skill     @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@id([studentId, skillId])
+  @@index([skillId])
+}
+
+model Listing {
+  id                  String        @id @default(cuid())
+  companyId           String
+  company             Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  title               String
+  description         String
+  stipend             Int?
+  location            LocationType
+  applicationDeadline DateTime
+  maxApplicants       Int
+  currentApplicants   Int           @default(0)
+  status              ListingStatus @default(DRAFT)
+  autoClosedByCap     Boolean       @default(false) // distinguishes system auto-close from manual close
+
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  requiredSkills      ListingSkill[]
+  applications        Application[]
+
+  @@index([companyId])
+  @@index([status])
+}
+
+model ListingSkill {
+  listingId       String
+  skillId         String
+  requirement     SkillRequirement // REQUIRED or PREFERRED
+
+  listing         Listing   @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  skill           Skill     @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@id([listingId, skillId])
+  @@index([skillId])
+}
+
+model Application {
+  id              String            @id @default(cuid())
+  studentId       String
+  listingId       String
+  status          ApplicationStatus @default(SUBMITTED)
+
+  student         Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  listing         Listing   @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  appliedAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([studentId, listingId]) // enforces "apply once per role" at the DB level
+  @@index([listingId])
+  @@index([studentId])
+}
+
+model Notification {
+  id              String    @id @default(cuid())
+  recipientType   ActorType
+  recipientId     String
+  type            String    // e.g. "APPLICATION_STATUS_CHANGED", "NEW_MATCH", "NEW_APPLICANT", "AUTO_CLOSED"
+  message         String
+  isRead          Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+
+  @@index([recipientType, recipientId, isRead])
+}
+
+model RefreshToken {
+  id              String    @id @default(cuid())
+  token           String    @unique
+  actorType       ActorType
+  actorId         String
+  expiresAt       DateTime
+  revoked         Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+
+  @@index([actorType, actorId])
+}
+
+// Powers Bonus C (Audit Trail). Included in schema now so it's ready to wire up.
+model AuditLog {
+  id              String    @id @default(cuid())
+  actorType       ActorType
+  actorId         String
+  action          String    // e.g. "CREATE", "UPDATE", "DELETE"
+  resource        String    // e.g. "Listing:abc123"
+  beforeState     Json?
+  afterState      Json?
+  createdAt       DateTime  @default(now())
+
+  @@index([actorType, createdAt])
+}
